@@ -84,3 +84,55 @@ class TestMailAndMCP(TestCase):
                     self.assertIn("Recibo", response.text)
                     self.assertNotIn(CONFIG.yahoo_app_password, response.text)
                     self.assertEqual("Texto de teste" in response.text, name == "ler_yahoo")
+
+    def test_panel_is_authenticated_and_cannot_accept_credentials(self):
+        from dataclasses import replace
+        from mcp.server.auth.provider import AccessToken
+        from unittest.mock import AsyncMock
+        from server import SETUP_URI
+
+        config = replace(CONFIG, yahoo_address="disabled@example.invalid", yahoo_app_password="not-a-real-password")
+        accepted = AccessToken(token="fixture", client_id=config.client_id, scopes=["mail.read"])
+        with patch("server.OwnerTokenVerifier.verify_token", new=AsyncMock(return_value=accepted)), \
+             patch("server.app_password_inbox") as inbox:
+            app = build_server(config).streamable_http_app()
+            with TestClient(app, base_url="https://mcp.example.com") as client:
+                headers = {"Authorization": "Bearer fixture", "Accept": "application/json, text/event-stream"}
+
+                def call(method, **params):
+                    response = client.post("/mcp", headers=headers, json={
+                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    return response.json()["result"]
+
+                tools = {tool["name"]: tool for tool in call("tools/list")["tools"]}
+                setup = tools["configurar_yahoo"]
+                self.assertEqual(setup["_meta"]["ui"]["resourceUri"], SETUP_URI)
+                self.assertFalse(setup["inputSchema"].get("properties"))
+                ui = call("resources/read", uri=SETUP_URI)["contents"][0]
+                self.assertEqual(ui["mimeType"], "text/html;profile=mcp-app")
+                self.assertIn("Testar conexão", ui["text"])
+                self.assertIn("https://dashboard.render.com", ui["_meta"]["openai/widgetCSP"]["redirect_domains"])
+                self.assertNotIn("<input", ui["text"])
+                self.assertNotIn(config.yahoo_app_password, ui["text"])
+                for name in ("configurar_yahoo", "testar_conexao_yahoo"):
+                    self.assertEqual(call("tools/call", name=name, arguments={})["structuredContent"],
+                                     {"status": "pending"})
+                inbox.assert_not_called()
+
+    def test_connection_test_never_fetches_a_message(self):
+        from mcp.server.auth.provider import AccessToken
+        from unittest.mock import AsyncMock
+        accepted = AccessToken(token="fixture", client_id=CONFIG.client_id, scopes=["mail.read"])
+        with patch("server.OwnerTokenVerifier.verify_token", new=AsyncMock(return_value=accepted)), \
+             patch("server.app_password_inbox") as inbox:
+            mailbox = inbox.return_value.__enter__.return_value
+            with TestClient(build_server(CONFIG).streamable_http_app(),
+                            base_url="https://mcp.example.com") as client:
+                response = client.post("/mcp", headers={
+                    "Authorization": "Bearer fixture", "Accept": "application/json, text/event-stream",
+                }, json={"jsonrpc":"2.0", "id":1, "method":"tools/call",
+                         "params":{"name":"testar_conexao_yahoo","arguments":{}}})
+                self.assertEqual(response.json()["result"]["structuredContent"], {"status":"connected"})
+                mailbox.uid.assert_not_called()

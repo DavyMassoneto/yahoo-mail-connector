@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Configurar Yahoo Mail</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; color: CanvasText; background: Canvas; }
+  main { max-width: 500px; margin: auto; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { margin: 0 0 12px; }
+  ol { margin: 14px 0; padding-left: 22px; }
+  li { margin-bottom: 8px; }
+  a { color: LinkText; text-underline-offset: 2px; }
+  button { font: inherit; font-weight: 600; padding: 8px 14px; border: 1px solid ButtonText;
+           color: ButtonText; background: ButtonFace; border-radius: 8px; }
+  button:disabled { opacity: .6; }
+  #status { margin-top: 10px; }
+  #privacy { border-top: 1px solid GrayText; margin-top: 16px; padding-top: 10px; }
+</style>
+<main>
+  <h1>Configurar Yahoo Mail</h1>
+  <p>Conecte sua caixa de entrada em modo somente leitura.</p>
+  <ol>
+    <li><a id="yahoo" href="https://login.yahoo.com/account/security" target="_blank" rel="noopener noreferrer">Abra a Segurança da conta Yahoo</a> e gere uma senha de aplicativo exclusiva.</li>
+    <li><a id="hosting" href="__HOSTING_DASHBOARD__" target="_blank" rel="noopener noreferrer">Abra o painel seguro do serviço</a> para cadastrar a conta e a senha. Não cole a senha no ChatGPT.</li>
+    <li>Volte aqui e teste a conexão. O teste não abre nem altera mensagens.</li>
+  </ol>
+  <button id="test" type="button" disabled>Testar conexão</button>
+  <p id="status" role="status" aria-live="polite">Aguardando o ChatGPT abrir a configuração.</p>
+  <p id="privacy">O conector não envia, apaga ou marca mensagens como lidas.</p>
+</main>
+<script>
+  (() => {
+    "use strict";
+    if (window.parent === window) return;
+    const parent = window.parent;
+    const button = document.getElementById("test");
+    const status = document.getElementById("status");
+    const messages = Object.freeze({
+      ready: "Pronto para testar.",
+      pending: "A senha de aplicativo ainda não foi cadastrada no servidor.",
+      connected: "Yahoo conectado. A caixa foi aberta em modo somente leitura.",
+      failed: "Não consegui autenticar no Yahoo. Confira a conta e a senha no painel seguro.",
+      timeout: "O teste não respondeu. Tente novamente."
+    });
+    const pending = new Map();
+    let nextId = 0;
+    let hostOrigin = "*";
+    function say(key) {
+      status.textContent = Object.hasOwn(messages, key) ? messages[key] : messages.failed;
+    }
+    function rpc(method, params) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { pending.delete(id); reject(new Error("timeout")); }, 28000);
+        pending.set(id, {resolve, reject, timeout});
+        parent.postMessage({jsonrpc:"2.0", id, method, params}, hostOrigin);
+      });
+    }
+    window.addEventListener("message", (event) => {
+      if (event.source !== parent || (hostOrigin !== "*" && event.origin !== hostOrigin)) return;
+      const {data} = event;
+      if (!data || data.jsonrpc !== "2.0") return;
+      if (data.method === "ui/notifications/tool-result") {
+        say(data.params?.structuredContent?.status || "ready");
+        return;
+      }
+      const call = pending.get(data.id);
+      if (!call) return;
+      pending.delete(data.id);
+      clearTimeout(call.timeout);
+      if (event.origin !== "null") hostOrigin = event.origin;
+      if (data.error) call.reject(new Error("tool failed"));
+      else call.resolve(data.result);
+    });
+    rpc("ui/initialize", {
+      protocolVersion: "2026-01-26", appInfo: {name:"yahoo-mail-settings", version:"1.0.0"}, appCapabilities: {}
+    }).then(() => {
+      parent.postMessage({jsonrpc:"2.0", method:"ui/notifications/initialized"}, hostOrigin);
+      button.disabled = false;
+      if (status.textContent.startsWith("Aguardando")) say("ready");
+    }).catch(() => say("timeout"));
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      status.textContent = "Testando a conexão…";
+      try {
+        const result = await rpc("tools/call", {name:"testar_conexao_yahoo", arguments:{}});
+        say(result?.structuredContent?.status || "failed");
+      } catch {
+        say("timeout");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    for (const id of ["yahoo", "hosting"]) {
+      document.getElementById(id).addEventListener("click", (event) => {
+        if (typeof window.openai?.openExternal !== "function") return;
+        event.preventDefault();
+        window.openai.openExternal({href:event.currentTarget.href, redirectUrl:false});
+      });
+    }
+  })();
+</script>
+</html>

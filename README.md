@@ -26,3 +26,7 @@ Referências: [Yahoo IMAP](https://help.yahoo.com/kb/mail/manually-download-yaho
 ## Render
 
 O arquivo render.yaml declara um único serviço Docker gratuito, com deploy automático desabilitado. Nenhum valor de credencial deve ser enviado ao repositório; configure-o no painel do serviço. Cada pessoa deve implantar a sua própria instância, com sua própria configuração e credenciais.
+
+## Configuração no ChatGPT
+
+O comando **Configurar Yahoo Mail** abre um painel com os links para as etapas de segurança e um botão **Testar conexão**. O botão testa login e abertura da caixa em modo somente leitura, sem buscar mensagens. O painel não recebe a senha. O administrador do serviço pode definir `SETUP_DASHBOARD_URL` para a página do serviço em `https://dashboard.render.com`; o valor não é usado para autenticação.

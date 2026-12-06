@@ -2,8 +2,12 @@
 import logging
 import os
 from dataclasses import asdict, dataclass
+from html import escape
 from imaplib import IMAP4
+from pathlib import Path
 from urllib.parse import urlsplit
+from typing import Literal
+from typing_extensions import TypedDict
 
 import jwt
 from anyio import to_thread
@@ -17,6 +21,20 @@ from yahoo_read import app_password_inbox, read, search
 
 SCOPE = "mail.read"
 LOG = logging.getLogger(__name__)
+SETUP_URI = "ui://yahoo-mail/settings/v1.html"
+
+
+class SetupStatus(TypedDict):
+    status: Literal["ready", "pending", "connected", "failed"]
+
+
+def setup_dashboard_url() -> str:
+    fallback = "https://dashboard.render.com/"
+    configured = os.environ.get("SETUP_DASHBOARD_URL", fallback)
+    u = urlsplit(configured)
+    if u.scheme == "https" and u.netloc == "dashboard.render.com" and not u.query and not u.fragment:
+        return configured
+    return fallback
 
 
 @dataclass(frozen=True)
@@ -103,6 +121,34 @@ def build_server(settings: Settings) -> FastMCP:
     annotation = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     meta = {"securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}]}
 
+    dashboard = setup_dashboard_url()
+    setup_html = Path(__file__).with_name("setup_panel.html").read_text(encoding="utf-8")
+    setup_html = setup_html.replace("__HOSTING_DASHBOARD__", escape(dashboard, quote=True))
+
+    @mcp.resource(
+        SETUP_URI,
+        title="Configurar Yahoo Mail",
+        mime_type="text/html;profile=mcp-app",
+        meta={
+            "ui": {"prefersBorder": True, "csp": {"connectDomains": [], "resourceDomains": []}},
+            "openai/widgetCSP": {"redirect_domains": ["https://login.yahoo.com", "https://dashboard.render.com"]},
+        },
+    )
+    def setup_panel() -> str:
+        return setup_html
+
+    def is_configured() -> bool:
+        return settings.yahoo_app_password != "not-a-real-password" and not settings.yahoo_address.endswith(".invalid")
+
+    @mcp.tool(
+        annotations=annotation,
+        meta={**meta, "ui": {"resourceUri": SETUP_URI}},
+        title="Configurar Yahoo Mail",
+    )
+    async def configurar_yahoo() -> SetupStatus:
+        """Open the Yahoo Mail setup panel. Never ask for or accept credentials in ChatGPT."""
+        return {"status": "ready" if is_configured() else "pending"}
+
     def query_mail(operation, *args, **kwargs):
         try:
             with app_password_inbox(settings.yahoo_address, settings.yahoo_app_password) as mailbox:
@@ -110,6 +156,17 @@ def build_server(settings: Settings) -> FastMCP:
         except (IMAP4.error, OSError, RuntimeError) as exc:
             LOG.warning("Yahoo mailbox request failed (%s)", type(exc).__name__)
             raise ValueError("Não foi possível consultar a caixa Yahoo. Verifique a conexão do servidor.") from None
+
+    @mcp.tool(annotations=annotation, meta=meta, title="Testar conexão com Yahoo")
+    async def testar_conexao_yahoo() -> SetupStatus:
+        """Test opening the inbox read-only, without fetching any messages."""
+        if not is_configured():
+            return {"status": "pending"}
+        try:
+            await to_thread.run_sync(lambda: query_mail(lambda _mailbox: None))
+        except ValueError:
+            return {"status": "failed"}
+        return {"status": "connected"}
 
     @mcp.tool(annotations=annotation, meta=meta)
     async def pesquisar_yahoo(assunto: str, limite: int = 10) -> list[dict]:
