@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
+from html.parser import HTMLParser
 from imaplib import IMAP4_SSL
 import re
 import ssl
@@ -65,6 +66,46 @@ def _select_readonly(client: IMAP4_SSL) -> None:
         raise RuntimeError("Could not open Yahoo inbox.")
 
 
+class _VisibleHTML(HTMLParser):
+    _HIDDEN = frozenset(("head", "script", "style", "template"))
+    _BLOCKS = frozenset(("br", "p", "div", "li", "tr", "table", "section", "h1", "h2", "h3"))
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.hidden: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._HIDDEN:
+            self.hidden.append(tag)
+        if not self.hidden and tag in self._BLOCKS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if self.hidden and tag == self.hidden[-1]:
+            self.hidden.pop()
+        if not self.hidden and tag in self._BLOCKS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _body_text(message) -> str:
+    body = message.get_body(preferencelist=("plain", "html"))
+    if body is None:
+        return ""
+    raw = body.get_content(errors="replace")
+    if body.get_content_subtype() == "plain":
+        return raw[:30000]
+    parser = _VisibleHTML()
+    parser.feed(raw)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    return "\n".join(line for line in lines if line)[:30000]
+
+
 def _fetch(client: IMAP4_SSL, uid: int, *, headers_only: bool) -> Message | None:
     if type(uid) is not int or not 1 <= uid <= 2**32 - 1:
         raise ValueError("Invalid message UID.")
@@ -79,9 +120,8 @@ def _fetch(client: IMAP4_SSL, uid: int, *, headers_only: bool) -> Message | None
     else:
         return None
     message = BytesParser(policy=policy.default).parsebytes(part[1])
-    body = None if headers_only else message.get_body(preferencelist=("plain",))
     return Message(uid, str(message["Subject"] or ""), str(message["From"] or ""),
-                   str(message["Date"] or ""), body.get_content(errors="replace")[:30000] if body else "")
+                   str(message["Date"] or ""), "" if headers_only else _body_text(message))
 
 
 def search(client: IMAP4_SSL, subject: str, *, limit: int = 10) -> list[Message]:

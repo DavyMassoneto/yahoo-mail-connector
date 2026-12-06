@@ -38,6 +38,16 @@ class YahooReadTests(TestCase):
         self.assertEqual(read(client, 3).text, "Body text")
         client.uid.assert_called_once_with("FETCH", "3", "(UID BODY.PEEK[]<0.262144>)")
 
+    def test_html_only_messages_return_visible_text_without_loading_content(self):
+        client = MagicMock()
+        mail = (b"Subject: Notification\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+                b"<head><style>CSS</style></head><p>Senha &amp; conta</p>"
+                b"<script>not mail</script><img src='https://example.com/pixel'><div>Yahoo</div>")
+        client.uid.return_value = ("OK", [(b"1 (UID 3 BODY[]<0> {150}", mail)])
+        message = read(client, 3)
+        self.assertEqual(message.text, "Senha & conta\nYahoo")
+        client.uid.assert_called_once_with("FETCH", "3", "(UID BODY.PEEK[]<0.262144>)")
+
     def test_deleted_message_does_not_return_a_different_message(self):
         client = MagicMock()
         client.uid.return_value = ("OK", [None])
