@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: yahoo-mail-conector
+    runtime: docker
+    plan: free
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: MCP_RESOURCE
+        sync: false
+      - key: OAUTH_ISSUER
+        sync: false
+      - key: OAUTH_JWKS_URL
+        sync: false
+      - key: OAUTH_OWNER_SUBJECT
+        sync: false
+      - key: OAUTH_CHATGPT_CLIENT_ID
+        sync: false
+      - key: YAHOO_ADDRESS
+        sync: false
+      - key: YAHOO_APP_PASSWORD
+        sync: false
