@@ -1,4 +1,6 @@
 """Private Yahoo Mail MCP server; external OAuth protects access to its tools."""
+import hmac
+import json
 import logging
 import os
 from dataclasses import asdict, dataclass
@@ -16,6 +18,8 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from yahoo_read import app_password_inbox, read, search
 
@@ -179,6 +183,47 @@ def build_server(settings: Settings) -> FastMCP:
         """Read a Yahoo inbox message by UID returned by search, without marking it read."""
         message = await to_thread.run_sync(lambda: query_mail(read, uid))
         return asdict(message) if message else {"found": False}
+
+    bridge_key = os.environ.get("SITES_BRIDGE_KEY", "")
+    if bridge_key and len(bridge_key) < 43:
+        raise ValueError("SITES_BRIDGE_KEY must be generated with at least 32 random bytes.")
+
+    @mcp.custom_route("/private-mail-bridge", methods=["POST"])
+    async def private_mail_bridge(request: Request):
+        supplied = request.headers.get("X-Mail-Bridge-Key", "")
+        if not bridge_key or not hmac.compare_digest(supplied.encode(), bridge_key.encode()):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > 4096:
+                    return JSONResponse({"error": "request_too_large"}, status_code=413)
+            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise ValueError
+            action = payload.get("action")
+            if action == "setup":
+                result = await configurar_yahoo()
+            elif action == "test":
+                result = await testar_conexao_yahoo()
+            elif action == "search":
+                subject = payload.get("subject")
+                limit = payload.get("limit", 10)
+                if not isinstance(subject, str) or type(limit) is not int:
+                    raise ValueError
+                result = await pesquisar_yahoo(subject, limit)
+            elif action == "read":
+                uid = payload.get("uid")
+                if type(uid) is not int:
+                    raise ValueError
+                result = await ler_yahoo(uid)
+            else:
+                raise ValueError
+            return JSONResponse({"result": result}, headers={"Cache-Control": "no-store"})
+        except (ValueError, TypeError, UnicodeError):
+            return JSONResponse({"error": "mail_request_failed"}, status_code=400,
+                                headers={"Cache-Control": "no-store"})
 
     return mcp
 

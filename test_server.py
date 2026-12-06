@@ -136,3 +136,20 @@ class TestMailAndMCP(TestCase):
                          "params":{"name":"testar_conexao_yahoo","arguments":{}}})
                 self.assertEqual(response.json()["result"]["structuredContent"], {"status":"connected"})
                 mailbox.uid.assert_not_called()
+
+    def test_sites_bridge_rejects_anonymous_and_does_not_leak_secret(self):
+        key = "A" * 44
+        with patch.dict("os.environ", {"SITES_BRIDGE_KEY": key}):
+            mcp = build_server(CONFIG)
+        with TestClient(mcp.streamable_http_app(), base_url="https://mcp.example.com") as client:
+            endpoint = "/private-mail-bridge"
+            self.assertEqual(client.post(endpoint, json={"action":"setup"}).status_code, 401)
+            self.assertEqual(client.post(endpoint, headers={"X-Mail-Bridge-Key":"wrong"},
+                                         json={"action":"setup"}).status_code, 401)
+            auth = {"X-Mail-Bridge-Key": key}
+            result = client.post(endpoint, headers=auth, json={"action":"setup"})
+            self.assertEqual(result.json(), {"result":{"status":"ready"}})
+            self.assertIn("no-store", result.headers["Cache-Control"])
+            self.assertNotIn(key, result.text)
+            self.assertEqual(client.post(endpoint, headers=auth,
+                                         json={"action":"send"}).status_code, 400)
