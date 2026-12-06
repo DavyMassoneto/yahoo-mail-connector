@@ -1,32 +1,25 @@
-# Conector privado para Yahoo Mail
+# Conector Yahoo Mail para ChatGPT
 
-Código-fonte para implantação. Esta versão não está publicada e não foi validada com uma conta Yahoo real.
+Conector MCP de **somente leitura** para pesquisar pelo assunto e abrir mensagens na caixa de entrada do Yahoo Mail. Cada pessoa hospeda e conecta a própria instância. Este repositório não dá acesso a nenhuma conta ou instância existente.
 
-## Fluxo
+Em 6 de dezembro de 2026, validamos no Dot a busca e a leitura de um e-mail real que só tinha corpo em HTML. O conector converte HTML em texto sem carregar imagens, scripts ou outros recursos remotos. Não baixa anexos, não envia ou apaga mensagens e abre a caixa em modo somente leitura. A senha de aplicativo não é limitada pelo Yahoo a leitura: é o servidor que limita as operações.
 
-- **ChatGPT → servidor:** OAuth 2.1 de um provedor de identidade configurado para o conector. O servidor exige um token RS256 não expirado, com emissor, audiência, cliente, titular e permissão esperados. A configuração deve permitir autorização apenas ao titular configurado. Nenhum acesso anônimo às ferramentas.
-- **Servidor → Yahoo:** endereço completo e senha de aplicativo exclusiva, por IMAP sobre TLS. O conector só expõe busca por assunto e leitura da caixa de entrada. Abre a pasta em modo somente leitura, busca sem marcar e-mails como lidos e não mantém cópia da caixa. A proteção de leitura é do servidor, não um escopo da senha de aplicativo do Yahoo. Esta versão devolve texto simples; mensagens só em HTML e anexos não são retornados.
-- O módulo IMAP mantém uma função separada para OAuth do Yahoo. O deploy atual usa senha de aplicativo e não depende dessa liberação.
+## Duas conexões independentes
 
-## Preparar o deploy
+- **Servidor → Yahoo:** IMAP sobre TLS (`imap.mail.yahoo.com:993`) com endereço completo e uma senha de aplicativo exclusiva. O OAuth oferecido pelo Yahoo não é necessário para esse modo; a permissão de e-mail para integração OAuth continua sendo um caminho separado.
+- **ChatGPT → servidor:** chamadas de leitura exigem autorização. Na implantação validada, um Site privado do ChatGPT autentica o titular e chama `/private-mail-bridge` no servidor do Render usando um segredo exclusivo de serviço. Esse segredo não é a senha do Yahoo. Sem `SITES_BRIDGE_KEY`, a rota fica desativada; com a chave habilitada, restrinja o acesso do Site ao titular. Os arquivos da interface e do backend estão aqui; o Site privado e a sua configuração não estão incluídos no repositório.
 
-1. Escolha um serviço de contêiner com HTTPS de entrada, saída TCP para `imap.mail.yahoo.com:993` e um gerenciador de segredos. Use o Dockerfile. Não publique uma imagem com senhas.
-2. Configure um provedor OAuth compatível com ChatGPT, usando Authorization Code com PKCE. Registre o cliente do ChatGPT e o redirecionamento indicado na configuração do plugin. Configure um recurso com audiência igual à URL HTTPS completa terminada em `/mcp` e escopo `mail.read`. Seu provedor precisa emitir access tokens RS256 que informem o escopo em `scope` e o cliente em `client_id` ou `azp`. Restrinja o acesso ao titular escolhido.
-3. Defina `MCP_RESOURCE`, `OAUTH_ISSUER`, `OAUTH_JWKS_URL`, `OAUTH_OWNER_SUBJECT`, `OAUTH_CHATGPT_CLIENT_ID` e `YAHOO_ADDRESS`. Use as URLs exatas do provedor; barras finais podem fazer parte do emissor. Injete `YAHOO_APP_PASSWORD` pelo gerenciador de segredos. Não coloque a senha no chat, em argumentos do shell, nos logs, no ZIP ou no repositório.
-4. No ChatGPT Web, adicione um servidor MCP personalizado com a URL `/mcp` e OAuth. Não use a opção sem autenticação. Instale como plugin privado. A conta Yahoo não é cadastrada na tela do ChatGPT nesta modalidade; a senha é provisionada no serviço hospedado.
+## Implantar uma instância própria
 
-## O que foi e o que falta testar
+1. Use um host de contêiner com HTTPS de entrada, saída TCP na porta 993 e armazenamento seguro de segredos. O `Dockerfile` inicia o servidor e o `render.yaml` é um ponto de partida para um único serviço Docker gratuito, com deploy automático desabilitado.
+2. Configure `YAHOO_ADDRESS` e injete `YAHOO_APP_PASSWORD` no gerenciador de segredos do host. Use uma senha de aplicativo, nunca a senha principal. Não coloque credenciais no chat, no repositório, em argumentos de shell ou nos logs.
+3. Para conectar diretamente a rota `/mcp`, configure um provedor OAuth compatível com o ChatGPT (Authorization Code com PKCE) e defina `MCP_RESOURCE`, `OAUTH_ISSUER`, `OAUTH_JWKS_URL`, `OAUTH_OWNER_SUBJECT` e `OAUTH_CHATGPT_CLIENT_ID`. O token deve ser RS256, ter como audiência a URL HTTPS exata de `/mcp` e incluir `mail.read` no campo `scope` e o cliente em `client_id` ou `azp`. Essa rota foi testada com tokens simulados; a validação real usou o Site privado. Não conecte a caixa usando a opção **Sem autenticação**.
+4. Antes de cadastrar a caixa real, confirme que uma chamada anônima a uma ferramenta recebe `401`. Depois, abra **Configurar Yahoo Mail** no plugin, use **Testar conexão** e pesquise um assunto conhecido. O teste de conexão não abre nenhuma mensagem. O painel não recebe senhas; pode apontar para a página do seu serviço via `SETUP_DASHBOARD_URL`.
 
-- `python -m unittest -v`: servidor HTTP e IMAP simulado, token do titular e rejeições de token, leitura sem alterar estado e ausência de credencial nos resultados.
-- Antes de considerar pronto: validar a imagem no host, autenticação ChatGPT de ponta a ponta, rejeição de acesso de outra conta, e a saída TCP até o Yahoo. Com a conta de teste, buscar um assunto conhecido e abrir a mensagem real no Dot, verificando se ela mantém o estado original de leitura.
-- Para desconectar: desabilite o plugin, revogue a senha de aplicativo no Yahoo e remova o segredo do provedor.
+## Testes e desconexão
 
-Referências: [Yahoo IMAP](https://help.yahoo.com/kb/mail/manually-download-yahoo-emails-sln28681.html) · [Senhas de app](https://my.help.yahoo.com/kb/account/access-yahoo-mail-third-party-apps-sln15241.html) · [Autenticação de plugins](https://developers.openai.com/plugins/build/auth)
+Rode `python -m unittest -v` depois de instalar `requirements.txt`. Os testes usam uma caixa simulada, validam os controles de autenticação e verificam que o leitor usa operações que não alteram o estado de leitura.
 
-## Render
+Para desconectar, desabilite o plugin, revogue a senha de aplicativo no Yahoo e remova o segredo da hospedagem.
 
-O arquivo render.yaml declara um único serviço Docker gratuito, com deploy automático desabilitado. Nenhum valor de credencial deve ser enviado ao repositório; configure-o no painel do serviço. Cada pessoa deve implantar a sua própria instância, com sua própria configuração e credenciais.
-
-## Configuração no ChatGPT
-
-O comando **Configurar Yahoo Mail** abre um painel com os links para as etapas de segurança e um botão **Testar conexão**. O botão testa login e abertura da caixa em modo somente leitura, sem buscar mensagens. O painel não recebe a senha. O administrador do serviço pode definir `SETUP_DASHBOARD_URL` para a página do serviço em `https://dashboard.render.com`; o valor não é usado para autenticação.
+[Yahoo IMAP](https://help.yahoo.com/kb/mail/manually-download-yahoo-emails-sln28681.html) · [Senhas de aplicativo](https://my.help.yahoo.com/kb/account/access-yahoo-mail-third-party-apps-sln15241.html) · [Autenticação de plugins no ChatGPT](https://developers.openai.com/plugins/build/auth)
